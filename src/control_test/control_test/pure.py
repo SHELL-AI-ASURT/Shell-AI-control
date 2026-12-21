@@ -24,11 +24,11 @@ from tf2_ros import Buffer, TransformException, TransformListener
 WHEELBASE = 1.8
 MAX_STEER_DEG = 20.0
 GAZEBO_REAR_AXLE_OFFSET = 0.805  # m behind the odometry origin
-GAZEBO_LOOKAHEAD_TIME = 4.0 / 3.0  # s
-GAZEBO_LOOKAHEAD_MIN = 3.5  # m
-GAZEBO_LOOKAHEAD_MAX = 5.5  # m
-GAZEBO_CURVE_PREVIEW = 6.0  # m
-GAZEBO_TIGHT_CURVATURE = 0.08  # 1/m
+GAZEBO_LOOKAHEAD_TIME = 8.5  #4.0/3.0  # s
+GAZEBO_LOOKAHEAD_MIN = 9    # m      #3.5
+GAZEBO_LOOKAHEAD_MAX = 9.5    # m       #5.5
+GAZEBO_CURVE_PREVIEW = 6.0   # m       #6.0
+GAZEBO_TIGHT_CURVATURE = 0.08  # 1/m  #0.08
 
 K_LD = 0.7
 LD_MIN = 1.6
@@ -157,6 +157,12 @@ class SprintPurePursuitNode(Node):
 
         self.get_logger().info(
             "Waiting for Path, Odometry and Target Velocity..."
+        )
+        self.get_logger().info(
+            f"GAZEBO LOOKAHEAD SETTINGS: "
+            f"TIME={GAZEBO_LOOKAHEAD_TIME}, "
+            f"MIN={GAZEBO_LOOKAHEAD_MIN}, "
+            f"MAX={GAZEBO_LOOKAHEAD_MAX}"
         )
 
     # ======================================================
@@ -332,6 +338,10 @@ class SprintPurePursuitNode(Node):
         else:
             lookahead = np.clip(K_LD * self.target_v, LD_MIN, LD_MAX)
         target_distance = progress + lookahead
+        self.get_logger().info(
+            f"Effective Lookahead: {lookahead:.2f} m | "
+            f"Progress: {progress:.2f} m"
+        )
 
         return [
             np.interp(
@@ -435,7 +445,19 @@ class SprintPurePursuitNode(Node):
             -MAX_STEER_DEG,
             MAX_STEER_DEG
         )
-
+        self.get_logger().info(
+            f"Yaw: {math.degrees(self.yaw):.2f} | "
+            f"Speed: {self.v:.2f} | "
+            f"Raw steering: {math.degrees(steer_rad):.2f} | "
+            f"Final steering: {final_steer:.2f} | "
+            f"dx: {dx:.2f} | "
+            f"dy: {dy:.2f} | "
+            f"local_y: {local_y:.2f}"
+        ) 
+        self.get_logger().info(
+            f"Gazebo Mode: {self.use_gazebo}"
+        )
+        
         # --------------------------------------------------
         # 4. Publish Steering Only
         # --------------------------------------------------
