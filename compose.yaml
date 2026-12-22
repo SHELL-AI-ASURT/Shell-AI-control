@@ -1,0 +1,7 @@
+services:
+  control:
+    build: .
+    image: shell-ai-control:local
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-0}"
+      ROS_LOCALHOST_ONLY: "0"

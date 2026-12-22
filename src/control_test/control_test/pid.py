@@ -72,7 +72,8 @@ class PIDController(Node):
         self.create_subscription(Float32, '/stop_signal', self.stop_cb, qos)
         self.create_timer(control_period, self.control_loop)
 
-        threading.Thread(target=self.live_plot_thread, daemon=True).start()
+        if self.declare_parameter('enable_plot', True).value:
+            threading.Thread(target=self.live_plot_thread, daemon=True).start()
 
     def state_cb(self, msg):
         self.x = msg.pose.pose.position.x # Update position

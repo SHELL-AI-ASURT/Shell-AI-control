@@ -1,0 +1,7 @@
+# Use with compose.yaml after setting PLANNING_IMAGE to the team's image.
+services:
+  planning:
+    image: "${PLANNING_IMAGE:?Set PLANNING_IMAGE to the Planning image name}"
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-0}"
+      ROS_LOCALHOST_ONLY: "0"

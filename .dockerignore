@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+**/build/
+**/install/
+**/log/
+!docker/
+!docker/control-entrypoint.sh
