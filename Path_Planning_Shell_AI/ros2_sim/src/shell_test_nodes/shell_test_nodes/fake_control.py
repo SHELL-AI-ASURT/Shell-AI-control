@@ -4,6 +4,7 @@ from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Imu
+from std_msgs.msg import Float32
 from shell_interfaces.msg import Trajectory
 
 
@@ -42,9 +43,11 @@ class FakeControl(Node):
         self.imu_yaw = None         # True 400Hz IMU heading
         self.imu_yaw_rate = 0.0     # True 400Hz IMU angular_velocity.z (rad/s)
         self.closest_idx = None
+        self.stop_active = False
         self._step_count = 0
 
         self.create_subscription(Trajectory, '/planned_path', self.path_cb, 10)
+        self.create_subscription(Float32, '/stop_signal', self.stop_cb, 10)
         self.create_subscription(Odometry, '/odom', self.odom_cb, 10)
         self.create_subscription(Imu, '/imu', self.imu_cb, 10)
         self.create_subscription(Imu, 'imu', self.imu_cb, 10)
@@ -58,6 +61,10 @@ class FakeControl(Node):
         pts = [(p.x, p.y, p.theta, p.v) for p in msg.points]
         if len(pts) >= 2:
             self.path_points = pts
+            self.closest_idx = None  # Reset index when rolling Local Planner updates path
+
+    def stop_cb(self, msg):
+        self.stop_active = bool(msg.data > 0.5)
 
     def imu_cb(self, msg):
         self.imu_yaw = euler_from_quaternion(msg.orientation)
@@ -81,8 +88,17 @@ class FakeControl(Node):
                 self.get_logger().warn("Waiting for /odom from Gazebo...")
             return
 
+        if self.stop_active:
+            self.cmd_pub.publish(Twist())
+            return
+
         x, y, yaw = self.pose
         N = len(self.path_points)
+
+        # Clean 1-lap finish stop if path ends right in front of car
+        if N < 6 and math.hypot(self.path_points[-1][0] - x, self.path_points[-1][1] - y) < 1.5:
+            self.cmd_pub.publish(Twist())
+            return
 
         # 1. Locate closest waypoint on the global trajectory to car center (x, y)
         if self.closest_idx is None:
@@ -116,15 +132,16 @@ class FakeControl(Node):
         upcoming_turn = max(turn_6m, turn_10m)
 
         # 3. Lookahead distance L_d:
-        #    10.0m on straights (gentle, gradual merge onto centerline with zero zig-zag!)
-        #    4.5m in corners/slaloms (accurate corner tracking)
-        lookahead_dist = 10.0 - 5.5 * min(1.0, upcoming_turn / 0.45)
+        #    6.5m on straights (smooth tracking + tight live obstacle dodge)
+        #    3.5m in corners/slaloms (accurate local path tracking)
+        lookahead_dist = 6.5 - 3.0 * min(1.0, upcoming_turn / 0.45)
 
+        is_closed = math.hypot(self.path_points[0][0] - self.path_points[-1][0], self.path_points[0][1] - self.path_points[-1][1]) < 3.0
         target_idx = best_i
         for step in range(1, N):
-            idx = (best_i + step) % N
+            idx = (best_i + step) % N if is_closed else min(N - 1, best_i + step)
             dist = math.hypot(self.path_points[idx][0] - x, self.path_points[idx][1] - y)
-            if dist >= lookahead_dist:
+            if dist >= lookahead_dist or (not is_closed and idx == N - 1):
                 target_idx = idx
                 break
 

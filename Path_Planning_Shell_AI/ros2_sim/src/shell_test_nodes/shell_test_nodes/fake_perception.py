@@ -576,9 +576,9 @@ class FakePerception(Node):
             os.path.expanduser('~/shell_urban_simulator/src/shell_car_model/track/meshes/track.dae'),
             os.path.join(os.path.expanduser('~'), 'Desktop/Racing_Team/shell_urban_simulator/src/shell_car_model/track/meshes/track.dae'),
             os.path.join(os.path.expanduser('~'), 'Desktop/racing team/shell_urban_simulator/src/shell_car_model/track/meshes/track.dae'),
-            # 2. Inside the control repository (track_testing_ws):
+            # Inside the control repository (track_testing_ws):
             os.path.join(os.path.dirname(__file__), '../../../../../../track_testing_ws/src/track_visualizer/meshes/track.dae'),
-            # 3. Direct relative to home:
+            # Direct relative to home:
             os.path.expanduser('~/shellsim/Shell-AI-control/track_testing_ws/src/track_visualizer/meshes/track.dae'),
         ]
         try:
@@ -590,6 +590,9 @@ class FakePerception(Node):
         dae_path = next((os.path.abspath(path) for path in dae_candidates if os.path.isfile(path)), None)
 
         self.is_random_mode = map_name.startswith('random')
+        self.is_extreme_noisy = (map_name == 'extreme_noisy')
+        self.is_real_noisy = (map_name == 'real_noisy')
+        self._live_rng = np.random.default_rng()
 
         if map_name == 'gazebo':
             if dae_path is None:
@@ -603,6 +606,28 @@ class FakePerception(Node):
                 f"[map_name=gazebo] Loaded EXACT Gazebo track from {dae_path}: "
                 f"{len(self.left_points)} left pts, {len(self.right_points)} right pts, "
                 f"{len(self.obstacles)} cylinder obstacles."
+            )
+        elif self.is_extreme_noisy or self.is_real_noisy:
+            # Mode A: Clean pre-surveyed track boundaries + live 10 Hz dynamic obstacle noise
+            # - real_noisy:    realistic LiDAR/Camera (±0.10m jitter, 5% dropouts, occasional 1-frame ghosts)
+            # - extreme_noisy: torture test (±0.22m jitter, 20% dropouts, 3 ghosts/frame = 30/s)
+            left_clean, right_clean, obs_clean = generate_shell_custom_map('map2')
+            n_c = min(len(left_clean), len(right_clean)) - 1
+            self._center_pts = [
+                (0.5 * (left_clean[i][0] + right_clean[i][0]), 0.5 * (left_clean[i][1] + right_clean[i][1]))
+                for i in range(n_c)
+            ]
+            self.left_points = left_clean
+            self.right_points = right_clean
+            self._base_obstacles = obs_clean
+            self.obstacles = list(obs_clean)
+            mode_desc = (
+                "REALISTIC 10 Hz LiDAR/Camera (±0.10m jitter, 5% dropouts, occasional ghosts)"
+                if self.is_real_noisy
+                else "TORTURE 10 Hz chaos (±0.22m jitter, 20% dropouts, 3 ghosts/tick)"
+            )
+            self.get_logger().info(
+                f"[map_name={map_name}] Clean preloaded track + {mode_desc}: {len(self._base_obstacles)} real cones."
             )
         elif self.is_random_mode:
             # Pick which track geometry to use ('random_gazebo', 'random_map1', 'random_map2', 'random_map3', or 'random' which picks a random circuit too!)
@@ -633,7 +658,8 @@ class FakePerception(Node):
                 f"{len(self.obstacles)} cylinder obstacles."
             )
 
-        self.timer = self.create_timer(1.0, self.publish_data)
+        pub_period = 0.1 if (self.is_extreme_noisy or self.is_real_noisy) else 1.0
+        self.timer = self.create_timer(pub_period, self.publish_data)
         if map_name == 'random_live':
             # Re-randomize obstacles every 6 seconds live in RViz without even restarting the launch file!
             self.rand_timer = self.create_timer(6.0, self.rerandomize_callback)
@@ -664,12 +690,37 @@ class FakePerception(Node):
         self.left_pub.publish(left)
         self.right_pub.publish(right)
 
-        # ---------- EXACT 10 GAZEBO CYLINDER OBSTACLES ----------
+        # ---------- OBSTACLES ----------
         obs_array = ObstacleArray()
         obs_array.header.stamp = left.header.stamp
         obs_array.header.frame_id = "map"
 
-        for x, y, r in self.obstacles:
+        if self.is_extreme_noisy or self.is_real_noisy:
+            dropout_p = 0.05 if self.is_real_noisy else 0.20
+            jitter_std = 0.10 if self.is_real_noisy else 0.22
+            zero_r_p = 0.15 if self.is_real_noisy else 0.40
+            frame_obs = []
+            for ox, oy, orad in self._base_obstacles:
+                if float(self._live_rng.random()) < dropout_p:
+                    continue  # simulated sensor dropout / occlusion
+                jx = ox + float(self._live_rng.normal(0.0, jitter_std))
+                jy = oy + float(self._live_rng.normal(0.0, jitter_std))
+                r_sim = 0.0 if float(self._live_rng.random()) < zero_r_p else orad
+                frame_obs.append((jx, jy, r_sim))
+            # Inject 1-frame phantom GHOST obstacles (occasional in real_noisy, 3/frame in extreme_noisy)
+            n_ghosts = (1 if float(self._live_rng.random()) < 0.15 else 0) if self.is_real_noisy else 3
+            for _ in range(n_ghosts):
+                gi = int(self._live_rng.integers(0, len(self._center_pts)))
+                gx, gy = self._center_pts[gi]
+                frame_obs.append((
+                    gx + float(self._live_rng.uniform(-2.0, 2.0)),
+                    gy + float(self._live_rng.uniform(-2.0, 2.0)),
+                    0.50,
+                ))
+        else:
+            frame_obs = self.obstacles
+
+        for x, y, r in frame_obs:
             obs = Obstacle()
             obs.center.x = float(x)
             obs.center.y = float(y)

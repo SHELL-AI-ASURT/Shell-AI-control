@@ -1,8 +1,17 @@
+import math
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 
 from geometry_msgs.msg import Point
+from nav_msgs.msg import Odometry
 from visualization_msgs.msg import Marker, MarkerArray
+
+try:
+    from tf2_ros import Buffer, TransformException, TransformListener
+    TF2_AVAILABLE = True
+except ImportError:
+    TF2_AVAILABLE = False
 
 # UPDATED IMPORTS
 from shell_interfaces.msg import Trajectory, Boundary, ObstacleArray
@@ -45,6 +54,14 @@ class PlannerVisualizer(Node):
             10
         )
 
+        # 5. Live Vehicle Odometry (Mirrors Gazebo car + driven trail frame-by-frame in RViz!)
+        self.create_subscription(
+            Odometry,
+            '/odom',
+            self.odom_cb,
+            10
+        )
+
         # ------------------ Publisher ------------------
         self.marker_pub = self.create_publisher(
             MarkerArray,
@@ -57,9 +74,17 @@ class PlannerVisualizer(Node):
         self.right_bound = None
         self.obstacles = None
         self.path = None
-        
-        # Publish at 10Hz
-        self.timer = self.create_timer(0.1, self.publish_markers)
+        self.odom = None
+        self.trail = []
+        if TF2_AVAILABLE:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+        else:
+            self.tf_buffer = None
+            self.tf_listener = None
+
+        # Publish at 20Hz for smooth frame-by-frame Gazebo mirroring
+        self.timer = self.create_timer(0.05, self.publish_markers)
 
         self.get_logger().info("Planner Visualizer Started (Shell Interfaces)")
 
@@ -78,6 +103,18 @@ class PlannerVisualizer(Node):
 
     def path_cb(self, msg):
         self.path = msg
+
+    def odom_cb(self, msg):
+        self.odom = msg
+        px = float(msg.pose.pose.position.x)
+        py = float(msg.pose.pose.position.y)
+        if not self.trail or math.hypot(px - self.trail[-1][0], py - self.trail[-1][1]) > 0.20:
+            # Reset trail if Gazebo car respawned back near start
+            if self.trail and math.hypot(px - self.trail[-1][0], py - self.trail[-1][1]) > 15.0:
+                self.trail = []
+            self.trail.append((px, py))
+            if len(self.trail) > 2500:
+                self.trail = self.trail[-2500:]
 
     # =====================================================
     # Visualization Logic
@@ -187,6 +224,57 @@ class PlannerVisualizer(Node):
                 m.points.append(p)
 
             markers.markers.append(m)
+
+        # -------------------------------------------------
+        # 5. LIVE VEHICLE POSE & DRIVEN TRAIL (Syncs Gazebo -> RViz!)
+        # -------------------------------------------------
+        if self.odom is not None:
+            car = Marker()
+            car.header.frame_id = "map"
+            car.header.stamp = now
+            car.ns = "gazebo_car"
+            car.id = 0
+            car.type = Marker.CUBE
+            car.action = Marker.ADD
+            car.pose.position.x = float(self.odom.pose.pose.position.x)
+            car.pose.position.y = float(self.odom.pose.pose.position.y)
+            car.pose.position.z = 0.4
+            # Prefer TF (odom -> base_link) orientation because Ignition Gazebo's /odom
+            # bridge leaves pose.orientation stuck at yaw=0.
+            car.pose.orientation = self.odom.pose.pose.orientation
+            if (
+                self.tf_buffer is not None
+                and self.odom.header.frame_id
+                and self.odom.child_frame_id
+            ):
+                try:
+                    tf_msg = self.tf_buffer.lookup_transform(
+                        self.odom.header.frame_id.lstrip('/'),
+                        self.odom.child_frame_id.lstrip('/'),
+                        Time(),
+                    )
+                    car.pose.orientation = tf_msg.transform.rotation
+                except TransformException:
+                    pass
+            car.scale.x = 2.40
+            car.scale.y = 1.25
+            car.scale.z = 0.80
+            car.color.r = 0.95; car.color.g = 0.15; car.color.b = 0.15; car.color.a = 0.95
+            markers.markers.append(car)
+
+        if len(self.trail) >= 2:
+            tr = Marker()
+            tr.header.frame_id = "map"
+            tr.header.stamp = now
+            tr.ns = "gazebo_trail"
+            tr.id = 1
+            tr.type = Marker.LINE_STRIP
+            tr.action = Marker.ADD
+            tr.scale.x = 0.15
+            tr.color.r = 1.0; tr.color.g = 0.85; tr.color.b = 0.1; tr.color.a = 0.9
+            for tx, ty in self.trail:
+                tr.points.append(Point(x=tx, y=ty, z=0.05))
+            markers.markers.append(tr)
 
         # Publish all markers
         self.marker_pub.publish(markers)

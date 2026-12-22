@@ -18,6 +18,7 @@ setup(
             'fake_localization = shell_test_nodes.fake_localization:main',
             'fake_supervisor = shell_test_nodes.fake_supervisor:main',
             'fake_control = shell_test_nodes.fake_control:main',
+            'rviz_car_sim = shell_test_nodes.rviz_car_sim:main',
         ],
     },
 )
